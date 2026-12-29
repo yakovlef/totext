@@ -1,5 +1,5 @@
 // Package deps detects and, with confirmation, installs totext's runtime
-// dependencies: ffmpeg, whisper-cli (whisper.cpp) and a ggml model file.
+// dependencies: ffmpeg, a transcription engine and its model file.
 package deps
 
 import (
@@ -11,67 +11,122 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 )
 
-const modelURL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin"
-const modelFileName = "ggml-large-v3-turbo.bin"
+type Engine struct {
+	Name      string
+	Binary    string
+	BrewPkg   string
+	RepoURL   string
+	ModelFile string
+	ModelURL  string
+	ModelSize string
+}
+
+var Parakeet = Engine{
+	Name:      "parakeet",
+	Binary:    "transcribe-cli",
+	BrewPkg:   "yakovlef/totext/transcribe-cpp",
+	RepoURL:   "https://github.com/handy-computer/transcribe.cpp#build",
+	ModelFile: "parakeet-ultra-Q8_0.gguf",
+	ModelURL:  "https://huggingface.co/handy-computer/parakeet-ultra-gguf/resolve/39eeb55181f0d354fd934f06e92fd8d5037fed8e/parakeet-ultra-Q8_0.gguf",
+	ModelSize: "~740MB",
+}
+
+var Whisper = Engine{
+	Name:      "whisper",
+	Binary:    "whisper-cli",
+	BrewPkg:   "whisper-cpp",
+	RepoURL:   "https://github.com/ggml-org/whisper.cpp#quick-start",
+	ModelFile: "ggml-large-v3-turbo.bin",
+	ModelURL:  "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin",
+	ModelSize: "~1.5GB",
+}
+
+var parakeetLangs = strings.Fields("auto en de fr es it pt ru uk hr sl lv lt et fi sv da nl pl cs sk hu ro bg el mt")
 
 type Status struct {
-	FFmpegPath     string
-	WhisperCliPath string
-	ModelPath      string
+	Engine     Engine
+	FFmpegPath string
+	EnginePath string
+	ModelPath  string
 }
 
 func (s Status) OK() bool {
-	return s.FFmpegPath != "" && s.WhisperCliPath != "" && s.ModelPath != ""
+	return s.FFmpegPath != "" && s.EnginePath != "" && s.ModelPath != ""
 }
 
-// Check looks for ffmpeg, whisper-cli and a model file without installing anything.
-// modelOverride, if non-empty, is used verbatim as the model path (must exist).
-func Check(modelOverride string) Status {
+// Check looks for ffmpeg, the engine binary and its model without installing anything.
+// model is "parakeet", "whisper", a path to a model file, or empty to pick by language.
+func Check(model, lang string) (Status, error) {
 	var s Status
+	if model == "" {
+		if p := os.Getenv("TOTEXT_MODEL"); p != "" && fileExists(p) {
+			model = p
+		}
+	}
+	switch model {
+	case "":
+		s.Engine = Whisper
+		if slices.Contains(parakeetLangs, lang) {
+			s.Engine = Parakeet
+		}
+		s.ModelPath = findModel(s.Engine)
+	case Parakeet.Name:
+		s.Engine = Parakeet
+		s.ModelPath = findModel(s.Engine)
+	case Whisper.Name:
+		s.Engine = Whisper
+		s.ModelPath = findModel(s.Engine)
+	default:
+		if !fileExists(model) {
+			return s, fmt.Errorf("model not found: %s", model)
+		}
+		s.Engine = Whisper
+		if strings.EqualFold(filepath.Ext(model), ".gguf") {
+			s.Engine = Parakeet
+		}
+		s.ModelPath = model
+	}
+	s.lookupBinaries()
+	return s, nil
+}
+
+func (s *Status) lookupBinaries() {
 	if p, err := exec.LookPath("ffmpeg"); err == nil {
 		s.FFmpegPath = p
 	}
-	if p, err := exec.LookPath("whisper-cli"); err == nil {
-		s.WhisperCliPath = p
+	if p, err := exec.LookPath(s.Engine.Binary); err == nil {
+		s.EnginePath = p
 	}
-	s.ModelPath = findModel(modelOverride)
-	return s
 }
 
-func findModel(override string) string {
-	if override != "" {
-		if fileExists(override) {
-			return override
+func findModel(e Engine) string {
+	if e == Whisper {
+		if p := os.Getenv("WHISPER_MODEL"); p != "" && fileExists(p) {
+			return p
 		}
-		return ""
-	}
-	if p := os.Getenv("TOTEXT_MODEL"); p != "" && fileExists(p) {
-		return p
-	}
-	if p := os.Getenv("WHISPER_MODEL"); p != "" && fileExists(p) {
-		return p
-	}
-	if home, err := os.UserHomeDir(); err == nil {
-		legacy := filepath.Join(home, "whisper-models", modelFileName)
-		if fileExists(legacy) {
-			return legacy
+		if home, err := os.UserHomeDir(); err == nil {
+			legacy := filepath.Join(home, "whisper-models", e.ModelFile)
+			if fileExists(legacy) {
+				return legacy
+			}
 		}
 	}
-	if managed := managedModelPath(); fileExists(managed) {
+	if managed := managedModelPath(e); fileExists(managed) {
 		return managed
 	}
 	return ""
 }
 
-func managedModelPath() string {
+func managedModelPath(e Engine) string {
 	dir, err := os.UserCacheDir()
 	if err != nil {
 		dir = os.TempDir()
 	}
-	return filepath.Join(dir, "totext", modelFileName)
+	return filepath.Join(dir, "totext", e.ModelFile)
 }
 
 func fileExists(path string) bool {
@@ -90,11 +145,11 @@ func Ensure(s Status) (Status, error) {
 	if s.FFmpegPath == "" {
 		missing = append(missing, "ffmpeg")
 	}
-	if s.WhisperCliPath == "" {
-		missing = append(missing, "whisper-cli (whisper.cpp)")
+	if s.EnginePath == "" {
+		missing = append(missing, s.Engine.Binary)
 	}
 	if s.ModelPath == "" {
-		missing = append(missing, "model "+modelFileName+" (~1.5GB)")
+		missing = append(missing, fmt.Sprintf("model %s (%s)", s.Engine.ModelFile, s.Engine.ModelSize))
 	}
 
 	fmt.Fprintf(os.Stderr, "totext: missing dependencies: %s\n", strings.Join(missing, ", "))
@@ -102,24 +157,24 @@ func Ensure(s Status) (Status, error) {
 		return s, fmt.Errorf("dependencies not installed, aborting")
 	}
 
-	if s.FFmpegPath == "" || s.WhisperCliPath == "" {
+	if s.FFmpegPath == "" || s.EnginePath == "" {
 		if err := installBinaries(s); err != nil {
 			return s, err
 		}
 	}
 	if s.ModelPath == "" {
-		target := managedModelPath()
-		if err := downloadModel(target); err != nil {
+		target := managedModelPath(s.Engine)
+		if err := downloadModel(s.Engine, target); err != nil {
 			return s, err
 		}
 		s.ModelPath = target
 	}
 
-	fresh := Check("")
-	if fresh.ModelPath == "" {
-		fresh.ModelPath = s.ModelPath
+	s.lookupBinaries()
+	if !s.OK() {
+		return s, fmt.Errorf("some dependencies are still missing, see totext doctor")
 	}
-	return fresh, nil
+	return s, nil
 }
 
 func confirm(prompt string) bool {
@@ -145,20 +200,20 @@ func installBinaries(s Status) error {
 	case "windows":
 		return installWindows(s)
 	default:
-		return fmt.Errorf("unsupported OS: %s, install ffmpeg and whisper-cli manually", runtime.GOOS)
+		return fmt.Errorf("unsupported OS: %s, install ffmpeg and %s manually", runtime.GOOS, s.Engine.Binary)
 	}
 }
 
 func installViaBrew(s Status) error {
 	if _, err := exec.LookPath("brew"); err != nil {
-		return fmt.Errorf("brew not found, install Homebrew (https://brew.sh) or install ffmpeg/whisper-cpp manually")
+		return fmt.Errorf("brew not found, install Homebrew (https://brew.sh) or install ffmpeg and %s manually", s.Engine.Binary)
 	}
 	var pkgs []string
 	if s.FFmpegPath == "" {
 		pkgs = append(pkgs, "ffmpeg")
 	}
-	if s.WhisperCliPath == "" {
-		pkgs = append(pkgs, "whisper-cpp")
+	if s.EnginePath == "" {
+		pkgs = append(pkgs, s.Engine.BrewPkg)
 	}
 	if len(pkgs) == 0 {
 		return nil
@@ -175,10 +230,10 @@ func installLinuxFallback(s Status) error {
 			return err
 		}
 	}
-	if s.WhisperCliPath == "" {
-		fmt.Fprintln(os.Stderr, "totext: automatic whisper-cli install is not supported on Linux without Homebrew.")
-		fmt.Fprintln(os.Stderr, "Install Homebrew (https://brew.sh) and rerun totext doctor, or build whisper.cpp manually:")
-		fmt.Fprintln(os.Stderr, "  https://github.com/ggml-org/whisper.cpp#quick-start")
+	if s.EnginePath == "" {
+		fmt.Fprintf(os.Stderr, "totext: automatic %s install is not supported on Linux without Homebrew.\n", s.Engine.Binary)
+		fmt.Fprintln(os.Stderr, "Install Homebrew (https://brew.sh) and rerun totext doctor, or build it manually:")
+		fmt.Fprintln(os.Stderr, "  "+s.Engine.RepoURL)
 	}
 	return nil
 }
@@ -206,10 +261,10 @@ func installWindows(s Status) error {
 			fmt.Fprintln(os.Stderr, "totext: winget not found, install ffmpeg manually (https://ffmpeg.org/download.html)")
 		}
 	}
-	if s.WhisperCliPath == "" {
-		fmt.Fprintln(os.Stderr, "totext: automatic whisper-cli install is not supported on Windows.")
-		fmt.Fprintln(os.Stderr, "Easiest option: install WSL2 + Homebrew and run totext there, or build whisper.cpp yourself:")
-		fmt.Fprintln(os.Stderr, "  https://github.com/ggml-org/whisper.cpp#quick-start")
+	if s.EnginePath == "" {
+		fmt.Fprintf(os.Stderr, "totext: automatic %s install is not supported on Windows.\n", s.Engine.Binary)
+		fmt.Fprintln(os.Stderr, "Easiest option: install WSL2 + Homebrew and run totext there, or build it yourself:")
+		fmt.Fprintln(os.Stderr, "  "+s.Engine.RepoURL)
 	}
 	return nil
 }
@@ -227,8 +282,8 @@ func runVisible(name string, args ...string) error {
 	return cmd.Run()
 }
 
-func downloadModel(target string) error {
-	if !confirm(fmt.Sprintf("Download the model (~1.5GB) to %s?", target)) {
+func downloadModel(e Engine, target string) error {
+	if !confirm(fmt.Sprintf("Download the model (%s) to %s?", e.ModelSize, target)) {
 		return fmt.Errorf("model not downloaded, aborting")
 	}
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
@@ -241,7 +296,7 @@ func downloadModel(target string) error {
 	}
 	defer out.Close()
 
-	resp, err := http.Get(modelURL)
+	resp, err := http.Get(e.ModelURL)
 	if err != nil {
 		os.Remove(tmp)
 		return err

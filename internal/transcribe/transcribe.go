@@ -1,5 +1,5 @@
-// Package transcribe converts a media file to text via ffmpeg + whisper-cli,
-// mirroring the behavior of the original `transcrib` shell script.
+// Package transcribe converts a media file to text via ffmpeg and
+// transcribe-cli (Parakeet) or whisper-cli.
 package transcribe
 
 import (
@@ -7,15 +7,18 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+
+	"github.com/yakovlef/totext/internal/deps"
 )
 
 type Options struct {
-	FFmpegPath     string
-	WhisperCliPath string
-	ModelPath      string
-	Lang           string
-	Format         string // "txt" or "srt"
-	KeepAudio      bool
+	FFmpegPath string
+	Engine     deps.Engine
+	EnginePath string
+	ModelPath  string
+	Lang       string
+	Format     string // "txt" or "srt"
+	KeepAudio  bool
 }
 
 // File converts and transcribes a single input file, writing the result
@@ -33,8 +36,12 @@ func File(path string, opt Options) error {
 	}
 
 	fmt.Fprintf(os.Stderr, ">> %s -> transcribing (%s, %s)...\n", path, opt.Lang, opt.Format)
-	if err := runWhisper(opt, wav, base); err != nil {
-		return fmt.Errorf("whisper-cli: %w", err)
+	run := runWhisper
+	if opt.Engine == deps.Parakeet {
+		run = runParakeet
+	}
+	if err := run(opt, wav, base); err != nil {
+		return fmt.Errorf("%s: %w", opt.Engine.Binary, err)
 	}
 
 	fmt.Fprintf(os.Stderr, ">> done: %s.%s\n", base, opt.Format)
@@ -60,7 +67,7 @@ func runWhisper(opt Options, wav, outBase string) error {
 	if opt.Format == "srt" {
 		oflag = "-osrt"
 	}
-	cmd := exec.Command(opt.WhisperCliPath,
+	cmd := exec.Command(opt.EnginePath,
 		"-m", opt.ModelPath,
 		"-f", wav,
 		"-l", opt.Lang,

@@ -45,13 +45,13 @@ brews:
       token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
     directory: Formula
     homepage: "https://github.com/yakovlef/totext"
-    description: "Local audio/video transcription to text via whisper.cpp"
+    description: "Local audio/video transcription to text via Parakeet and whisper.cpp"
     license: "MIT"
     install: |
       bin.install "totext"
     dependencies:
       - name: ffmpeg
-      - name: whisper-cpp
+      - name: yakovlef/totext/transcribe-cpp
     caveats: |
-      totext downloads the whisper model (~1.5GB) on first run.
+      totext downloads the Parakeet Ultra model (~740MB) on first run.
       Check/install dependencies manually: totext doctor
