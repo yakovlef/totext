@@ -21,13 +21,15 @@ var (
 
 var rootCmd = &cobra.Command{
 	Use:     "totext FILE [FILE2 ...]",
-	Short:   "Transcribe local audio/video files to text (whisper.cpp)",
+	Short:   "Transcribe local audio/video files to text (Parakeet, whisper.cpp)",
 	Version: version,
 	Args:    cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		status := deps.Check(modelFlag)
+		status, err := deps.Check(modelFlag, lang)
+		if err != nil {
+			return err
+		}
 		if !status.OK() {
-			var err error
 			status, err = deps.Ensure(status)
 			if err != nil {
 				return err
@@ -39,12 +41,13 @@ var rootCmd = &cobra.Command{
 			format = "srt"
 		}
 		opt := transcribe.Options{
-			FFmpegPath:     status.FFmpegPath,
-			WhisperCliPath: status.WhisperCliPath,
-			ModelPath:      status.ModelPath,
-			Lang:           lang,
-			Format:         format,
-			KeepAudio:      keepAudio,
+			FFmpegPath: status.FFmpegPath,
+			Engine:     status.Engine,
+			EnginePath: status.EnginePath,
+			ModelPath:  status.ModelPath,
+			Lang:       lang,
+			Format:     format,
+			KeepAudio:  keepAudio,
 		}
 
 		var failed int
@@ -74,6 +77,6 @@ func init() {
 	rootCmd.Flags().StringVarP(&lang, "lang", "l", "ru", "transcription language")
 	rootCmd.Flags().BoolVar(&srt, "srt", false, "timestamped subtitles (.srt) instead of .txt")
 	rootCmd.Flags().BoolVar(&keepAudio, "keep-audio", false, "keep the intermediate wav file")
-	rootCmd.Flags().StringVar(&modelFlag, "model", "", "path to a whisper.cpp ggml model")
+	rootCmd.Flags().StringVar(&modelFlag, "model", "", "parakeet, whisper, or a path to a model (.gguf or whisper.cpp .bin)")
 	rootCmd.AddCommand(doctorCmd)
 }

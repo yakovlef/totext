@@ -12,23 +12,27 @@ var doctorCmd = &cobra.Command{
 	Use:   "doctor",
 	Short: "Check and, if needed, install dependencies",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		status := deps.Check(modelFlag)
+		status, err := deps.Check(modelFlag, lang)
+		if err != nil {
+			return err
+		}
 		printStatus(status)
 		if status.OK() {
 			return nil
 		}
-		if _, err := deps.Ensure(status); err != nil {
+		status, err = deps.Ensure(status)
+		if err != nil {
 			return err
 		}
 		fmt.Println("---")
-		printStatus(deps.Check(modelFlag))
+		printStatus(status)
 		return nil
 	},
 }
 
 func printStatus(s deps.Status) {
 	report("ffmpeg", s.FFmpegPath)
-	report("whisper-cli", s.WhisperCliPath)
+	report(s.Engine.Binary, s.EnginePath)
 	report("model", s.ModelPath)
 }
 
